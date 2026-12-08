@@ -1,83 +1,108 @@
 name: 'Setup cuenv'
-description: 'Download and install cuenv CLI'
+description: 'Install a pinned cuenv release after checking its SHA-256, and seed the CUE schema module from digest-checked layers.'
 inputs:
   version:
-    description: 'Version of cuenv to install (e.g. 0.8.3). Defaults to "latest".'
+    description: 'Version of cuenv to install, without a "v" prefix (for example 0.87.0). Required: there is no "latest".'
+    required: true
+  sha256:
+    description: >-
+      SHA-256 of the binary for the runner platform. When empty, the digest GitHub publishes for the
+      release asset is used instead. Set it to pin against a compromised release too.
     required: false
-    default: 'latest'
+    default: ''
+  schema-zip-sha256:
+    description: >-
+      SHA-256 of the zip layer registry.cue.works serves for github.com/cuenv/cuenv@v<version>.
+      When empty, the digest the registry's manifest lists is used instead.
+    required: false
+    default: ''
+  schema-module-sha256:
+    description: >-
+      SHA-256 of the module.cue layer of the same module version. When empty, the digest the
+      registry's manifest lists is used instead.
+    required: false
+    default: ''
+  schema:
+    description: >-
+      "true" seeds a fresh CUE cache with the verified schema module and sets CUE_REGISTRY=none, so a
+      moved tag cannot change what a task runs. Every module the project imports must then be the
+      cuenv schema. "false" leaves CUE alone.
+    required: false
+    default: 'true'
   github-token:
-    description: 'GitHub token to avoid rate limits when resolving "latest" version'
+    description: 'GitHub token used to read the release asset digest.'
     required: false
     default: ${{ github.token }}
 runs:
   using: "composite"
   steps:
-    - name: Determine version
+    - name: Install cuenv
       shell: bash
-      id: version
       env:
-        INPUT_VERSION: ${{ inputs.version }}
+        CUENV_VERSION: ${{ inputs.version }}
+        CUENV_SHA256: ${{ inputs.sha256 }}
+        SCHEMA_ZIP_SHA256: ${{ inputs.schema-zip-sha256 }}
+        SCHEMA_MOD_SHA256: ${{ inputs.schema-module-sha256 }}
+        SEED_SCHEMA: ${{ inputs.schema }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
-        if [ "$INPUT_VERSION" = "latest" ]; then
-          # Use GitHub API to get latest release tag
-          LATEST_TAG=$(curl -s -H "Authorization: token $GITHUB_TOKEN" https://api.github.com/repos/cuenv/cuenv/releases/latest | jq -r .tag_name)
-          if [ "$LATEST_TAG" = "null" ] || [ -z "$LATEST_TAG" ]; then
-            echo "::error::Failed to resolve latest version. Please specify a version manually."
-            exit 1
-          fi
-          echo "Resolved latest version to: $LATEST_TAG"
-          echo "version=$LATEST_TAG" >> $GITHUB_OUTPUT
-        else
-          echo "Using specified version: $INPUT_VERSION"
-          echo "version=$INPUT_VERSION" >> $GITHUB_OUTPUT
-        fi
-
-    - name: Determine architecture and OS
-      shell: bash
-      id: target
-      run: |
-        OS="$(uname -s)"
-        ARCH="$(uname -m)"
-        TARGET=""
-
-        if [ "$OS" = "Linux" ]; then
-          if [ "$ARCH" = "x86_64" ]; then
-            TARGET="linux-x64"
-          else
-            echo "::error::Unsupported Linux architecture: $ARCH"
-            exit 1
-          fi
-        elif [ "$OS" = "Darwin" ]; then
-           if [ "$ARCH" = "arm64" ]; then
-             TARGET="darwin-arm64"
-           else
-             echo "::error::Unsupported macOS architecture: $ARCH"
-             exit 1
-           fi
-        else
-          echo "::error::Unsupported OS: $OS"
+        set -euo pipefail
+        if [[ ! "${CUENV_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::version must be an exact release such as 0.87.0, not '${CUENV_VERSION}'."
           exit 1
         fi
-        echo "target=$TARGET" >> $GITHUB_OUTPUT
+        case "$(uname -sm)" in
+          "Linux x86_64") asset=cuenv-linux-x64 ;;
+          "Linux aarch64") asset=cuenv-linux-arm64 ;;
+          "Darwin arm64") asset=cuenv-darwin-arm64 ;;
+          *) echo "::error::No cuenv binary is published for $(uname -sm)."; exit 1 ;;
+        esac
+        # macOS has shasum where Linux has sha256sum.
+        command -v sha256sum > /dev/null || sha256sum() { shasum -a 256 "$@"; }
 
-    - name: Download and install cuenv
-      shell: bash
-      env:
-        VERSION: ${{ steps.version.outputs.version }}
-        TARGET: ${{ steps.target.outputs.target }}
-      run: |
-        # Releases ship one bare binary per platform: cuenv-linux-x64, cuenv-darwin-arm64.
-        URL="https://github.com/cuenv/cuenv/releases/download/${VERSION}/cuenv-${TARGET}"
-        echo "Downloading from $URL..."
-
-        INSTALL_DIR="$HOME/.cuenv/bin"
-        mkdir -p "$INSTALL_DIR"
-        if ! curl -fL -o "$INSTALL_DIR/cuenv" "$URL"; then
-            echo "::error::Failed to download cuenv from $URL"
-            exit 1
+        if [ -z "${CUENV_SHA256}" ]; then
+          CUENV_SHA256="$(curl -fsSL --retry 3 \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/cuenv/cuenv/releases/tags/${CUENV_VERSION}" \
+            | jq -r --arg name "${asset}" '.assets[] | select(.name == $name) | .digest // empty')"
+          CUENV_SHA256="${CUENV_SHA256#sha256:}"
         fi
-        chmod +x "$INSTALL_DIR/cuenv"
+        if [ -z "${CUENV_SHA256}" ]; then
+          echo "::error::GitHub publishes no digest for ${asset} of ${CUENV_VERSION}; pass the sha256 input."
+          exit 1
+        fi
 
-        echo "$INSTALL_DIR" >> $GITHUB_PATH
-        echo "Installed cuenv version $VERSION to $INSTALL_DIR"
+        bin="${RUNNER_TEMP}/cuenv-${CUENV_VERSION}"
+        mkdir -p "${bin}"
+        curl -fsSL --retry 3 -o "${bin}/cuenv" \
+          "https://github.com/cuenv/cuenv/releases/download/${CUENV_VERSION}/${asset}"
+        echo "${CUENV_SHA256}  ${bin}/cuenv" | sha256sum -c -
+        chmod +x "${bin}/cuenv"
+        "${bin}/cuenv" --version
+
+        if [ "${SEED_SCHEMA}" = "true" ]; then
+          # The schema decides what every task runs, and CUE modules have no sum
+          # file. Seed a fresh CUE cache with the verified layers and turn the
+          # registry off, so a moved tag cannot change a task.
+          registry='https://registry.cue.works/v2/github.com/cuenv/cuenv'
+          if [ -z "${SCHEMA_ZIP_SHA256}" ] || [ -z "${SCHEMA_MOD_SHA256}" ]; then
+            manifest="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+              "${registry}/manifests/v${CUENV_VERSION}")"
+            SCHEMA_ZIP_SHA256="${SCHEMA_ZIP_SHA256:-$(jq -r '.layers[] | select(.mediaType == "application/zip") | .digest' <<< "${manifest}")}"
+            SCHEMA_MOD_SHA256="${SCHEMA_MOD_SHA256:-$(jq -r '.layers[] | select(.mediaType == "application/vnd.cue.modulefile.v1") | .digest' <<< "${manifest}")}"
+            SCHEMA_ZIP_SHA256="${SCHEMA_ZIP_SHA256#sha256:}"
+            SCHEMA_MOD_SHA256="${SCHEMA_MOD_SHA256#sha256:}"
+          fi
+          cache="${RUNNER_TEMP}/cue-cache"
+          mod="${cache}/mod/download/github.com/cuenv/cuenv/@v/v${CUENV_VERSION}"
+          mkdir -p "$(dirname "${mod}")"
+          curl -fsSL --retry 3 -o "${mod}.zip" "${registry}/blobs/sha256:${SCHEMA_ZIP_SHA256}"
+          curl -fsSL --retry 3 -o "${mod}.mod" "${registry}/blobs/sha256:${SCHEMA_MOD_SHA256}"
+          printf '%s  %s\n' "${SCHEMA_ZIP_SHA256}" "${mod}.zip" "${SCHEMA_MOD_SHA256}" "${mod}.mod" | sha256sum -c -
+          echo "CUE_CACHE_DIR=${cache}" >> "${GITHUB_ENV}"
+          echo 'CUE_REGISTRY=none' >> "${GITHUB_ENV}"
+        fi
+
+        # Last, so a later always() step cannot find cuenv unless every check
+        # above passed.
+        echo "${bin}" >> "${GITHUB_PATH}"
