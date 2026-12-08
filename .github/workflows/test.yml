@@ -1,0 +1,54 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./
+        with:
+          version: 0.87.0
+      - name: cuenv runs, with the schema cache seeded and the registry off
+        run: |
+          cuenv --version
+          test "${CUE_REGISTRY}" = none
+          test -f "${CUE_CACHE_DIR}/mod/download/github.com/cuenv/cuenv/@v/v0.87.0.zip"
+
+  rejects-latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: latest
+        uses: ./
+        continue-on-error: true
+        with:
+          version: latest
+      - name: latest is refused
+        run: test "${{ steps.latest.outcome }}" = failure
+
+  rejects-wrong-digest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: wrong
+        uses: ./
+        continue-on-error: true
+        with:
+          version: 0.87.0
+          sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      - name: a wrong digest is refused and cuenv is not on PATH
+        run: |
+          test "${{ steps.wrong.outcome }}" = failure
+          ! command -v cuenv
