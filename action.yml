@@ -43,15 +43,18 @@ runs:
 
         if [ "$OS" = "Linux" ]; then
           if [ "$ARCH" = "x86_64" ]; then
-            TARGET="x86_64-unknown-linux-gnu"
+            TARGET="linux-x64"
           else
             echo "::error::Unsupported Linux architecture: $ARCH"
             exit 1
           fi
         elif [ "$OS" = "Darwin" ]; then
-           # We only have x86_64 builds for mac currently based on release info
-           # MacOS on Apple Silicon can run x86_64 binaries via Rosetta 2
-           TARGET="x86_64-apple-darwin"
+           if [ "$ARCH" = "arm64" ]; then
+             TARGET="darwin-arm64"
+           else
+             echo "::error::Unsupported macOS architecture: $ARCH"
+             exit 1
+           fi
         else
           echo "::error::Unsupported OS: $OS"
           exit 1
@@ -64,29 +67,16 @@ runs:
         VERSION: ${{ steps.version.outputs.version }}
         TARGET: ${{ steps.target.outputs.target }}
       run: |
-        URL="https://github.com/cuenv/cuenv/releases/download/${VERSION}/cuenv-${VERSION}-${TARGET}.tar.gz"
+        # Releases ship one bare binary per platform: cuenv-linux-x64, cuenv-darwin-arm64.
+        URL="https://github.com/cuenv/cuenv/releases/download/${VERSION}/cuenv-${TARGET}"
         echo "Downloading from $URL..."
-
-        TMP_DIR=$(mktemp -d)
-        if ! curl -fL -o "$TMP_DIR/cuenv.tar.gz" "$URL"; then
-            echo "::error::Failed to download cuenv from $URL"
-            exit 1
-        fi
-
-        mkdir -p "$TMP_DIR/extracted"
-        tar -xzf "$TMP_DIR/cuenv.tar.gz" -C "$TMP_DIR/extracted"
-
-        # Find binary
-        BIN_PATH=$(find "$TMP_DIR/extracted" -name cuenv -type f | head -n 1)
-        
-        if [ -z "$BIN_PATH" ]; then
-           echo "::error::Could not find cuenv binary in extracted archive"
-           exit 1
-        fi
 
         INSTALL_DIR="$HOME/.cuenv/bin"
         mkdir -p "$INSTALL_DIR"
-        cp "$BIN_PATH" "$INSTALL_DIR/"
+        if ! curl -fL -o "$INSTALL_DIR/cuenv" "$URL"; then
+            echo "::error::Failed to download cuenv from $URL"
+            exit 1
+        fi
         chmod +x "$INSTALL_DIR/cuenv"
 
         echo "$INSTALL_DIR" >> $GITHUB_PATH

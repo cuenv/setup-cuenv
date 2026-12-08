@@ -30,4 +30,4 @@ steps:
 ## Platform Support
 
 - **Linux**: x86_64
-- **macOS**: x86_64 (and arm64 via Rosetta)
+- **macOS**: arm64
