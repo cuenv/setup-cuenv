@@ -47,7 +47,7 @@ jobs:
         continue-on-error: true
         with:
           version: 0.87.0
-          sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+          sha256-linux-x64: "0000000000000000000000000000000000000000000000000000000000000000"
       - name: a wrong digest is refused and cuenv is not on PATH
         run: |
           test "${{ steps.wrong.outcome }}" = failure
